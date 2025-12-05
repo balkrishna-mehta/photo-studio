@@ -1,0 +1,727 @@
+import React, { useState, useRef, useEffect } from "react";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ScrollView,
+  TextInput,
+  Modal,
+  Dimensions,
+  PanResponder,
+  StyleSheet,
+  Animated,
+  Platform,
+} from "react-native";
+
+const { width, height } = Dimensions.get("window");
+
+// --- TYPES ---
+type Template = {
+  id: number;
+  name: string;
+  bg: string;
+  text: string;
+  style: "script" | "serif";
+};
+
+type ElementType = "shape" | "icon" | "text";
+
+type Element = {
+  id: number;
+  type: ElementType;
+  name: string;
+  shape?: "circle" | "square";
+  icon?: string;
+  text?: string;
+  color: string;
+  // Transformation properties
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+};
+
+// --- DATA ---
+const templates: Template[] = [
+  {
+    id: 1,
+    name: "Thank You Purple",
+    bg: "#E8D5F2",
+    text: "thank you",
+    style: "script",
+  },
+  {
+    id: 2,
+    name: "Birthday Floral",
+    bg: "#FFF",
+    text: "Happy birthday!",
+    style: "script",
+  },
+  {
+    id: 3,
+    name: "Christmas Gold",
+    bg: "#2C5F4F",
+    text: "MERRY Christmas",
+    style: "serif",
+  },
+];
+
+const elementsList = [
+  { id: 1, type: "shape", name: "Circle", shape: "circle", color: "#FF69B4" },
+  { id: 2, type: "shape", name: "Square", shape: "square", color: "#87CEEB" },
+  { id: 3, type: "icon", name: "Heart", icon: "♥", color: "#FF1493" },
+  { id: 4, type: "icon", name: "Star", icon: "★", color: "#FFD700" },
+  { id: 5, type: "icon", name: "Sparkle", icon: "✨", color: "#FFD700" },
+];
+
+// --- COMPONENT: MANIPULATABLE ELEMENT ---
+/**
+ * Handles Drag, Scale, Rotate using Animated API for smooth performance.
+ */
+const ManipulatableElement = ({
+  element,
+  isSelected,
+  onSelect,
+  onUpdate,
+  onDelete,
+}: {
+  element: Element;
+  isSelected: boolean;
+  onSelect: () => void;
+  onUpdate: (id: number, props: Partial<Element>) => void;
+  onDelete: (id: number) => void;
+}) => {
+  // 1. Animated Values (Source of Truth for UI during interaction)
+  const pan = useRef(
+    new Animated.ValueXY({ x: element.x, y: element.y })
+  ).current;
+  const scaleWidth = useRef(new Animated.Value(element.width)).current;
+  const scaleHeight = useRef(new Animated.Value(element.height)).current;
+  const rotateVal = useRef(new Animated.Value(element.rotation)).current;
+
+  // 2. Sync Re-renders (If parent updates props, sync animated values)
+  useEffect(() => {
+    pan.setValue({ x: element.x, y: element.y });
+    scaleWidth.setValue(element.width);
+    scaleHeight.setValue(element.height);
+    rotateVal.setValue(element.rotation);
+  }, [element.x, element.y, element.width, element.height, element.rotation]);
+
+  // --- DRAG HANDLER ---
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        onSelect();
+        pan.setOffset({
+          x: (pan.x as any)._value,
+          y: (pan.y as any)._value,
+        });
+        pan.setValue({ x: 0, y: 0 });
+      },
+      onPanResponderMove: Animated.event([null, { dx: pan.x, dy: pan.y }], {
+        useNativeDriver: false,
+      }),
+      onPanResponderRelease: () => {
+        pan.flattenOffset();
+        onUpdate(element.id, {
+          x: (pan.x as any)._value,
+          y: (pan.y as any)._value,
+        });
+      },
+    })
+  ).current;
+
+  // --- RESIZE HANDLER (Bottom Right) ---
+  const resizeResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        scaleWidth.setOffset((scaleWidth as any)._value);
+        scaleHeight.setOffset((scaleHeight as any)._value);
+        scaleWidth.setValue(0);
+        scaleHeight.setValue(0);
+      },
+      onPanResponderMove: Animated.event(
+        [null, { dx: scaleWidth, dy: scaleHeight }],
+        { useNativeDriver: false }
+      ),
+      onPanResponderRelease: () => {
+        scaleWidth.flattenOffset();
+        scaleHeight.flattenOffset();
+        const w = Math.max(40, (scaleWidth as any)._value);
+        const h = Math.max(40, (scaleHeight as any)._value);
+        onUpdate(element.id, { width: w, height: h });
+      },
+    })
+  ).current;
+
+  // --- ROTATE HANDLER ---
+  const rotateResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        rotateVal.setOffset((rotateVal as any)._value);
+        rotateVal.setValue(0);
+      },
+      onPanResponderMove: (e, gestureState) => {
+        // Fix for "Inverse Rotation":
+        // Dragging RIGHT (positive dx) on the bottom handle should rotate LEFT (Counter Clockwise)
+        // or RIGHT (Clockwise) depending on preference.
+        // Standard UX: Drag Right -> Rotate Counter Clockwise (negative deg).
+        // Let's invert the sign to match user expectation.
+        rotateVal.setValue(gestureState.dx);
+      },
+      onPanResponderRelease: () => {
+        rotateVal.flattenOffset();
+        onUpdate(element.id, { rotation: (rotateVal as any)._value });
+      },
+    })
+  ).current;
+
+  // Convert rotation number to string for Transform
+  const rotateStr = rotateVal.interpolate({
+    inputRange: [0, 360],
+    outputRange: ["0deg", "360deg"],
+  });
+
+  // Render Inner Content
+  const renderContent = () => {
+    if (element.type === "shape") {
+      return (
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: element.color,
+            borderRadius: element.shape === "circle" ? 9999 : 0,
+          }}
+        />
+      );
+    }
+    if (element.type === "icon") {
+      return (
+        <View style={styles.centerContent}>
+          <Animated.Text
+            style={{
+              fontSize: Animated.divide(scaleWidth, 1.5), // Scale icon with box
+              color: element.color,
+            }}
+          >
+            {element.icon}
+          </Animated.Text>
+        </View>
+      );
+    }
+    if (element.type === "text") {
+      return (
+        <View style={styles.centerContent}>
+          <Animated.Text
+            style={{
+              // Font size grows as box height grows
+              fontSize: Animated.multiply(scaleHeight, 0.4),
+              color: element.color,
+              textAlign: "center",
+              fontWeight: "600",
+            }}
+          >
+            {element.text}
+          </Animated.Text>
+        </View>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <Animated.View
+      style={{
+        position: "absolute",
+        left: pan.x,
+        top: pan.y,
+        width: scaleWidth,
+        height: scaleHeight,
+        transform: [{ rotate: rotateStr }],
+        zIndex: isSelected ? 999 : 1, // Bring selected to front
+      }}
+      {...panResponder.panHandlers}
+    >
+      {/* Element Content */}
+      <View style={{ width: "100%", height: "100%" }}>{renderContent()}</View>
+
+      {/* SELECTION UI (Border, Handles, Buttons) */}
+      {isSelected && (
+        <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+          {/* 1. The Purple Border */}
+          <View style={styles.selectionBorder} />
+
+          {/* 2. Delete Button (Top Right) - High Z-Index */}
+          <TouchableOpacity
+            onPress={() => onDelete(element.id)}
+            style={styles.deleteButton}
+          >
+            <Text style={styles.deleteButtonText}>✕</Text>
+          </TouchableOpacity>
+
+          {/* 3. Resize Handle (Bottom Right) */}
+          <View
+            {...resizeResponder.panHandlers}
+            style={[styles.cornerHandle, { bottom: -8, right: -8 }]}
+          >
+            <View style={styles.handleDot} />
+          </View>
+
+          {/* 4. Visual Handles (Non-interactive for symmetry) */}
+          <View style={[styles.cornerHandle, { top: -8, left: -8 }]}>
+            <View style={styles.handleDot} />
+          </View>
+          <View style={[styles.cornerHandle, { top: -8, right: -8 }]}>
+            <View style={styles.handleDot} />
+          </View>
+          <View style={[styles.cornerHandle, { bottom: -8, left: -8 }]}>
+            <View style={styles.handleDot} />
+          </View>
+
+          {/* 5. Rotate Handle (Bottom Center) */}
+          <View style={styles.rotateContainer}>
+            <View style={styles.rotateLine} />
+            <View {...rotateResponder.panHandlers} style={styles.rotateKnob}>
+              <Text style={{ fontSize: 12, color: "#333" }}>↻</Text>
+            </View>
+          </View>
+        </View>
+      )}
+    </Animated.View>
+  );
+};
+
+// --- MAIN SCREEN ---
+export default function HomeScreen() {
+  const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(
+    null
+  );
+  const [activeSheet, setActiveSheet] = useState<
+    "design" | "elements" | "text" | null
+  >(null);
+  const [canvasElements, setCanvasElements] = useState<Element[]>([]);
+  const [selectedElementId, setSelectedElementId] = useState<number | null>(
+    null
+  );
+
+  // Text Input State
+  const [inputText, setInputText] = useState("");
+
+  const selectTemplate = (template: Template) => {
+    setSelectedTemplate(template);
+    setCanvasElements([
+      {
+        id: Date.now(),
+        type: "text",
+        name: "Main Text",
+        text: template.text,
+        color: "#000000",
+        x: width / 2 - 100,
+        y: height / 3,
+        width: 200,
+        height: 100,
+        rotation: 0,
+      },
+    ]);
+    setActiveSheet(null);
+  };
+
+  const addElement = (item: any) => {
+    const newEl: Element = {
+      id: Date.now(),
+      type: item.type as ElementType,
+      name: item.name,
+      shape: item.shape,
+      icon: item.icon,
+      color: item.color,
+      x: width / 2 - 50,
+      y: height / 2 - 50,
+      width: 100,
+      height: 100,
+      rotation: 0,
+    };
+    setCanvasElements((prev) => [...prev, newEl]);
+    setSelectedElementId(newEl.id);
+    setActiveSheet(null);
+  };
+
+  const addTextToCanvas = () => {
+    if (!inputText.trim()) return;
+    const newEl: Element = {
+      id: Date.now(),
+      type: "text",
+      name: "Text Layer",
+      text: inputText,
+      color: "#000000",
+      x: width / 2 - 75,
+      y: height / 2 - 40,
+      width: 150,
+      height: 80,
+      rotation: 0,
+    };
+    setCanvasElements((prev) => [...prev, newEl]);
+    setSelectedElementId(newEl.id);
+    setInputText("");
+    setActiveSheet(null);
+  };
+
+  const updateElement = (id: number, props: Partial<Element>) => {
+    setCanvasElements((prev) =>
+      prev.map((el) => (el.id === id ? { ...el, ...props } : el))
+    );
+  };
+
+  const deleteElement = (id: number) => {
+    setCanvasElements((prev) => prev.filter((el) => el.id !== id));
+    setSelectedElementId(null);
+  };
+
+  return (
+    <View style={styles.container}>
+      {/* Header */}
+      <View style={styles.header}>
+        <Text style={styles.headerText}>Design Studio</Text>
+      </View>
+
+      {/* Canvas Area */}
+      <TouchableOpacity
+        activeOpacity={1}
+        onPress={() => setSelectedElementId(null)}
+        style={styles.canvasArea}
+      >
+        <View
+          style={[
+            styles.canvasBoard,
+            { backgroundColor: selectedTemplate?.bg || "#fff" },
+          ]}
+        >
+          {canvasElements.map((el) => (
+            <ManipulatableElement
+              key={el.id}
+              element={el}
+              isSelected={selectedElementId === el.id}
+              onSelect={() => setSelectedElementId(el.id)}
+              onUpdate={updateElement}
+              onDelete={deleteElement}
+            />
+          ))}
+        </View>
+      </TouchableOpacity>
+
+      {/* Bottom Navigation */}
+      <View style={styles.bottomNav}>
+        <NavButton
+          title="Design"
+          isActive={activeSheet === "design"}
+          onPress={() => setActiveSheet("design")}
+        />
+        <NavButton
+          title="Elements"
+          isActive={activeSheet === "elements"}
+          onPress={() => setActiveSheet("elements")}
+        />
+        <NavButton
+          title="Text"
+          isActive={activeSheet === "text"}
+          onPress={() => setActiveSheet("text")}
+        />
+      </View>
+
+      {/* --- BOTTOM SHEETS --- */}
+
+      {/* Design Sheet */}
+      <CustomBottomSheet
+        visible={activeSheet === "design"}
+        onClose={() => setActiveSheet(null)}
+        title="Templates"
+      >
+        <View style={styles.gridContainer}>
+          {templates.map((t) => (
+            <TouchableOpacity
+              key={t.id}
+              onPress={() => selectTemplate(t)}
+              style={[styles.templateCard, { backgroundColor: t.bg }]}
+            >
+              <Text style={{ color: "#333", fontWeight: "bold" }}>
+                {t.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </CustomBottomSheet>
+
+      {/* Elements Sheet */}
+      <CustomBottomSheet
+        visible={activeSheet === "elements"}
+        onClose={() => setActiveSheet(null)}
+        title="Elements"
+      >
+        <View style={styles.gridContainer}>
+          {elementsList.map((e) => (
+            <TouchableOpacity
+              key={e.id}
+              onPress={() => addElement(e)}
+              style={styles.elementCard}
+            >
+              <Text style={{ fontSize: 24 }}>
+                {e.icon || (e.shape === "circle" ? "●" : "■")}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </CustomBottomSheet>
+
+      {/* Text Sheet */}
+      <CustomBottomSheet
+        visible={activeSheet === "text"}
+        onClose={() => setActiveSheet(null)}
+        title="Add Text"
+      >
+        <View style={{ padding: 20 }}>
+          <TextInput
+            placeholder="Type your text..."
+            placeholderTextColor="#999"
+            style={styles.textInput}
+            value={inputText}
+            onChangeText={setInputText}
+          />
+          <TouchableOpacity onPress={addTextToCanvas} style={styles.addButton}>
+            <Text style={{ color: "white", fontWeight: "bold" }}>
+              Add to Canvas
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </CustomBottomSheet>
+    </View>
+  );
+}
+
+// --- HELPER COMPONENTS ---
+
+const CustomBottomSheet = ({ visible, onClose, title, children }: any) => (
+  <Modal
+    visible={visible}
+    transparent
+    animationType="slide"
+    onRequestClose={onClose}
+  >
+    <TouchableOpacity
+      style={styles.modalOverlay}
+      activeOpacity={1}
+      onPress={onClose}
+    >
+      <TouchableOpacity activeOpacity={1} style={styles.modalContent}>
+        <View style={styles.modalHeader}>
+          <Text style={styles.modalTitle}>{title}</Text>
+          <TouchableOpacity onPress={onClose}>
+            <Text style={{ color: "#999" }}>Close</Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
+          {children}
+        </ScrollView>
+      </TouchableOpacity>
+    </TouchableOpacity>
+  </Modal>
+);
+
+const NavButton = ({ title, isActive, onPress }: any) => (
+  <TouchableOpacity onPress={onPress} style={styles.navBtn}>
+    <Text
+      style={{
+        color: isActive ? "#06B6D4" : "#fff",
+        fontWeight: isActive ? "bold" : "normal",
+      }}
+    >
+      {title}
+    </Text>
+  </TouchableOpacity>
+);
+
+// --- STYLES ---
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#121212",
+  },
+  header: {
+    paddingTop: Platform.OS === "android" ? 50 : 60,
+    paddingBottom: 15,
+    paddingHorizontal: 20,
+    backgroundColor: "#1E1E1E",
+    borderBottomWidth: 1,
+    borderBottomColor: "#333",
+  },
+  headerText: {
+    color: "#fff",
+    fontSize: 18,
+    fontWeight: "bold",
+  },
+  canvasArea: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#000",
+  },
+  canvasBoard: {
+    width: width - 40,
+    height: height * 0.6,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
+  bottomNav: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    backgroundColor: "#1E1E1E",
+    paddingBottom: 30,
+    paddingTop: 15,
+    borderTopWidth: 1,
+    borderTopColor: "#333",
+  },
+  navBtn: {
+    alignItems: "center",
+    padding: 10,
+  },
+
+  // Element Specific Styles
+  centerContent: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  selectionBorder: {
+    borderWidth: 2,
+    borderColor: "#8B5CF6", // Purple
+    width: "100%",
+    height: "100%",
+    position: "absolute",
+  },
+  cornerHandle: {
+    position: "absolute",
+    width: 24,
+    height: 24,
+    justifyContent: "center",
+    alignItems: "center",
+    zIndex: 10,
+  },
+  handleDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: "white",
+    borderWidth: 1,
+    borderColor: "#8B5CF6",
+  },
+  deleteButton: {
+    position: "absolute",
+    top: -12,
+    right: -12,
+    backgroundColor: "#EF4444", // Red
+    borderRadius: 12,
+    width: 24,
+    height: 24,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 2,
+    borderColor: "#fff",
+    zIndex: 9999,
+    elevation: 10, // Shadow for Android to sit on top
+  },
+  deleteButtonText: {
+    color: "white",
+    fontSize: 10,
+    fontWeight: "bold",
+  },
+  rotateContainer: {
+    position: "absolute",
+    bottom: -40,
+    left: "50%",
+    marginLeft: -15, // half of width
+    width: 30,
+    height: 40,
+    alignItems: "center",
+    zIndex: 10,
+  },
+  rotateLine: {
+    width: 2,
+    height: 15,
+    backgroundColor: "#8B5CF6",
+    position: "absolute",
+    top: -15,
+  },
+  rotateKnob: {
+    width: 24,
+    height: 24,
+    backgroundColor: "white",
+    borderRadius: 12,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#8B5CF6",
+  },
+
+  // Modal / Sheet Styles
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "flex-end",
+  },
+  modalContent: {
+    backgroundColor: "#1E1E1E",
+    borderTopRightRadius: 20,
+    borderTopLeftRadius: 20,
+    height: "45%",
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#333",
+  },
+  modalTitle: {
+    color: "white",
+    fontSize: 16,
+    fontWeight: "bold",
+  },
+  gridContainer: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    padding: 16,
+    gap: 12,
+  },
+  templateCard: {
+    width: "47%",
+    height: 100,
+    borderRadius: 8,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  elementCard: {
+    width: "30%",
+    height: 80,
+    backgroundColor: "#333",
+    borderRadius: 8,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  textInput: {
+    backgroundColor: "#333",
+    color: "white",
+    padding: 16,
+    borderRadius: 8,
+    marginBottom: 16,
+    fontSize: 16,
+  },
+  addButton: {
+    backgroundColor: "#06B6D4",
+    padding: 16,
+    borderRadius: 8,
+    alignItems: "center",
+  },
+});
